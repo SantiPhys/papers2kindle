@@ -94,6 +94,34 @@ The script temporarily converts each DOCX to EPUB (since Amazon's Send-to-Kindle
 
 **Security**: `.env` is in `.gitignore` so credentials are never committed.
 
+### Full pipeline (one command)
+
+```bash
+./pipeline.sh [directory] [options]
+```
+
+Runs all 4 steps sequentially. Common usage:
+
+```bash
+# First time: full pipeline
+./pipeline.sh papers/
+
+# Already have DOCX files? Skip the Word step
+./pipeline.sh papers/ --skip-word
+
+# Already processed everything? Just email new papers
+./pipeline.sh papers/ --skip-rename --skip-word --skip-fix-font --send-email
+```
+
+Options:
+- `--dry-run` / `-n` — preview without changing anything
+- `--skip-rename` — skip PDF renaming
+- `--skip-word` — skip PDF→DOCX (when DOCX already exist)
+- `--skip-fix-font` — skip Symbol font fix
+- `--skip-convert` — skip DOCX→AZW3 conversion
+- `--send-email` — send files via email at the end
+- `--send-usb <mount>` — copy to USB-connected Kindle at the end
+
 ## Organization
 
 Papers are organized by collection under `papers/`:

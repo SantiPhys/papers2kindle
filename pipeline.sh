@@ -69,7 +69,7 @@ echo "=============================================="
 echo " papers2kindle pipeline"
 echo " Directory: $DIR"
 echo " Conda env: $CONDA_ENV"
-echo " Dry run:   ${DRY_RUN:+yes}${DRY_RUN:-no}"
+if [ -n "$DRY_RUN" ]; then echo " Dry run:   yes"; else echo " Dry run:   no"; fi
 echo "=============================================="
 echo ""
 
