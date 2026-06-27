@@ -11,7 +11,7 @@ SKIP_RENAME=""
 SKIP_WORD=""
 SKIP_FIX_FONT=""
 SKIP_CONVERT=""
-SEND_EMAIL=""
+SEND_EMAIL="1"
 SEND_USB=""
 
 usage() {
@@ -26,17 +26,18 @@ Options:
   --skip-word            Skip step 2 (PDF->DOCX via Word, for when DOCX already exist)
   --skip-fix-font        Skip step 3 (Symbol font fix)
   --skip-convert         Skip step 4 (DOCX->AZW3 conversion)
-  --send-email           Pass --send-email to the AZW3 step
+  --send-email           Send unsent papers to Kindle via email (default)
+  --no-email             Skip email, only produce local AZW3 files
   --send-usb <path>      Pass --send-usb to the AZW3 step
   --conda-env <name>     Conda environment to use (default: kindle_pdf)
   --help, -h             Show this help message
 
 Examples:
-  ./pipeline.sh papers/                          Full pipeline
+  ./pipeline.sh papers/                          Full pipeline (with email)
   ./pipeline.sh papers/ --skip-word              Skip Word (DOCX already exist)
-  ./pipeline.sh papers/ --send-email             Include email at the end
+  ./pipeline.sh papers/ --no-email               Full pipeline, no email
   ./pipeline.sh papers/ --dry-run                Preview only
-  ./pipeline.sh papers/ --skip-rename --skip-word --skip-fix-font --send-email
+  ./pipeline.sh papers/ --skip-rename --skip-word --skip-fix-font
                                                  Quick re-send of already-processed papers
 EOF
     exit 0
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
         --skip-fix-font) SKIP_FIX_FONT="1"; shift ;;
         --skip-convert) SKIP_CONVERT="1"; shift ;;
         --send-email) SEND_EMAIL="1"; PASSTHROUGH_ARGS+=("$1"); shift ;;
+        --no-email) SEND_EMAIL=""; shift ;;
         --send-usb) SEND_USB="$2"; PASSTHROUGH_ARGS+=("$1" "$2"); shift 2 ;;
         --conda-env) CONDA_ENV="$2"; shift 2 ;;
         --help|-h) usage ;;
