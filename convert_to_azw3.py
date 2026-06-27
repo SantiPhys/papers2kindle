@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""
+Convert DOCX files to AZW3 using Calibre's ebook-convert.
+
+Recursively finds .docx files, converts them to AZW3 with metadata
+(title, author, tags/collection), and mirrors the folder structure
+in the output directory.
+
+Usage:
+    python convert_to_azw3.py [options] [directory]
+
+Examples:
+    python convert_to_azw3.py papers/pdf/
+    python convert_to_azw3.py papers/pdf/ -o papers/azw3/ --dry-run
+    python convert_to_azw3.py papers/pdf/ --send-usb /media/Kindle
+    python convert_to_azw3.py papers/pdf/ --send-email
+
+Metadata (title, author) is extracted from the filename convention
+produced by rename_papers.py (Title_-_Author_et_al..docx), falling
+back to DOCX core properties if needed.
+
+The collection name is taken from the first subfolder level under
+the input root (e.g. papers/pdf/ai_safety/paper.docx → collection
+"ai_safety"). This collection name is both used as a folder in the
+AZW3 output and embedded as a metadata tag.
+"""
+
+import os
+import sys
+import re
+import json
+import hashlib
+import pathlib
+import subprocess
+import argparse
+import shutil
+
+TRACKING_FILE = pathlib.Path(__file__).parent / ".converted_docx.json"
+HASH_READ_SIZE = 65536
+
+TARGET_FORMAT = "azw3"
+
+
+def quick_hash(path):
+    """SHA-256 of the first 64 KB of a file."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read(HASH_READ_SIZE))
+    return h.hexdigest()
+
+
+def load_tracking(path):
+    if path.exists():
+        with open(path) as f:
+            return json.load(f)
+    return {}
+
+
+def save_tracking(data, path):
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+
+
+def parse_filename_parts(stem):
+    parts = re.match(r"^(.+?)_-_(.+)$", stem)
+    if parts:
+        title_part = parts.group(1).replace("_", " ")
+        author_part = parts.group(2).replace("_", " ")
+        author_part = re.sub(r"\s*et\s*al\.?\s*$", "", author_part).strip()
+        title_part = title_part.strip()
+        if title_part and author_part:
+            return title_part, author_part
+    return None, None
+
+
+def get_metadata_from_docx(docx_path):
+    try:
+        from docx import Document
+        doc = Document(str(docx_path))
+        cp = doc.core_properties
+        return cp.title.strip() if cp.title else "", cp.author.strip() if cp.author else ""
+    except Exception:
+        return "", ""
+
+
+def determine_collection(docx_path, input_root):
+    rel = docx_path.parent.relative_to(input_root)
+    parts = rel.parts
+    if parts and parts[0]:
+        return parts[0].replace("_", " ")
+    return ""
+
+
+def convert_docx_to_azw3(docx_path, output_path, title, authors, tags=None, dry_run=False):
+    args = ["ebook-convert", str(docx_path), str(output_path)]
+    if title:
+        args.extend(["--title", title])
+    if authors:
+        args.extend(["--authors", authors])
+    if tags:
+        args.extend(["--tags", tags])
+    args.extend(["--language", "en"])
+
+    if dry_run:
+        print(f"  WOULD  {' '.join(args)}")
+        return True
+
+    print(f"  CONV   {docx_path.name}", end="", flush=True)
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=300)
+        if result.returncode == 0:
+            print(f" → {output_path.name}")
+            return True
+        else:
+            print(f" → ERROR")
+            err = result.stderr.strip()
+            if err:
+                print(f"         {err}")
+            return False
+    except FileNotFoundError:
+        print("\n  ERROR: ebook-convert not found. Install Calibre first.")
+        sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print(f"\n  ERROR: Conversion timed out")
+        return False
+
+
+def load_env():
+    env_path = pathlib.Path(__file__).parent / ".env"
+    if env_path.exists():
+        with open(env_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key = key.strip()
+                val = val.strip().strip("\"'")
+                if key not in os.environ:
+                    os.environ[key] = val
+
+
+def send_email(azw3_path, collection=None):
+    relay = os.environ.get("SMTP_RELAY", "smtp.gmail.com")
+    port = os.environ.get("SMTP_PORT", "587")
+    encryption = os.environ.get("SMTP_ENCRYPTION", "TLS")
+    username = os.environ.get("SMTP_USERNAME", "")
+    password = os.environ.get("SMTP_PASSWORD", "")
+    from_addr = os.environ.get("SMTP_FROM", username)
+    to_addr = os.environ.get("SMTP_TO", "")
+
+    missing = [k for k, v in [("SMTP_USERNAME", username), ("SMTP_PASSWORD", "(set)" if password else ""), ("SMTP_TO", to_addr)] if not v]
+    if missing:
+        print(f"  SKIP   {azw3_path.name} — email: missing {', '.join(missing)}")
+        return False
+
+    subject = collection or "Document"
+    args = [
+        "calibre-smtp",
+        "-r", relay,
+        "--port", str(port),
+        "-e", encryption,
+        "-u", username,
+        "-p", password,
+        "-a", str(azw3_path),
+        "-s", subject,
+        from_addr, to_addr,
+        "",
+    ]
+
+    print(f"  EMAIL  {azw3_path.name} → {to_addr}", end="", flush=True)
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        if result.returncode == 0:
+            print(" ✓")
+            return True
+        else:
+            print(f" ✗ {result.stderr.strip()}")
+            return False
+    except FileNotFoundError:
+        print("\n  ERROR: calibre-smtp not found.")
+        return False
+
+
+def copy_to_kindle(azw3_path, collection, mount_point):
+    dest_root = pathlib.Path(mount_point) / "documents"
+    if collection:
+        dest_dir = dest_root / collection
+    else:
+        dest_dir = dest_root
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / azw3_path.name
+    shutil.copy2(azw3_path, dest_path)
+    print(f"  COPY   {azw3_path.name} → {dest_path}")
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Convert DOCX to AZW3 with Calibre",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    parser.add_argument("input", nargs="?", default=".",
+                        help="Root directory to scan for .docx files (default: .)")
+    parser.add_argument("--output", "-o", default=None,
+                        help="Output directory for AZW3 files (default: parent_of_input/azw3/)")
+    parser.add_argument("--dry-run", "-n", action="store_true",
+                        help="Preview what would be converted without doing it")
+    parser.add_argument("--force", "-f", action="store_true",
+                        help="Re-convert even if already converted (bypass tracking)")
+    parser.add_argument("--tracking", default=None,
+                        help=f"Path to tracking file (default: {TRACKING_FILE})")
+    parser.add_argument("--send-usb", metavar="MOUNT",
+                        help="Copy AZW3 files to a USB-connected Kindle at MOUNT path")
+    parser.add_argument("--send-email", action="store_true",
+                        help="Send AZW3 files via email (requires SMTP env vars or .env file)")
+    parser.add_argument("--no-tags", action="store_true",
+                        help="Skip embedding collection tags in metadata (still uses folder structure)")
+    args = parser.parse_args()
+
+    load_env()
+
+    input_root = pathlib.Path(args.input).resolve()
+    if not input_root.is_dir():
+        print(f"ERROR: Input directory not found: {args.input}")
+        return 1
+
+    if args.output:
+        output_root = pathlib.Path(args.output).resolve()
+    else:
+        output_root = input_root.parent / "azw3"
+
+    tracking_path = pathlib.Path(args.tracking) if args.tracking else TRACKING_FILE
+
+    docx_files = sorted(input_root.rglob("*.docx"))
+    docx_files = [f for f in docx_files if not f.name.startswith("~$")]
+
+    if not docx_files:
+        print("No .docx files found.")
+        return 0
+
+    tracking = load_tracking(tracking_path)
+    known_hashes = tracking.get("hashes", {})
+    converted = 0
+    skipped = 0
+    errors = 0
+    emailed = 0
+    copied = 0
+
+    for docx_path in docx_files:
+        try:
+            fhash = quick_hash(docx_path)
+        except Exception as e:
+            print(f"  SKIP   {docx_path.name} — hash error: {e}")
+            errors += 1
+            continue
+
+        if not args.force and fhash in known_hashes:
+            skipped += 1
+            continue
+
+        collection = determine_collection(docx_path, input_root)
+
+        title, author = parse_filename_parts(docx_path.stem)
+        if not title:
+            title, meta_author = get_metadata_from_docx(docx_path)
+            if not author:
+                author = meta_author
+
+        rel_path = docx_path.relative_to(input_root)
+        out_subdir = output_root / rel_path.parent
+        out_subdir.mkdir(parents=True, exist_ok=True)
+        output_path = out_subdir / f"{docx_path.stem}.{TARGET_FORMAT}"
+
+        tags = collection if collection and not args.no_tags else None
+        success = convert_docx_to_azw3(
+            docx_path, output_path,
+            title=title, authors=author,
+            tags=tags,
+            dry_run=args.dry_run,
+        )
+
+        if success:
+            if not args.dry_run:
+                known_hashes[fhash] = str(rel_path)
+                converted += 1
+                if args.send_email:
+                    if send_email(output_path, collection=collection):
+                        emailed += 1
+                if args.send_usb:
+                    copy_to_kindle(output_path, collection if not args.no_tags else None, args.send_usb)
+                    copied += 1
+        else:
+            errors += 1
+
+    if not args.dry_run:
+        save_tracking({"hashes": known_hashes}, tracking_path)
+
+    parts = [f"Total: {len(docx_files)}"]
+    if converted:
+        parts.append(f"Converted: {converted}")
+    if skipped:
+        parts.append(f"Skipped: {skipped}")
+    if emailed:
+        parts.append(f"Emailed: {emailed}")
+    if copied:
+        parts.append(f"Copied to Kindle: {copied}")
+    if errors:
+        parts.append(f"Errors: {errors}")
+    print()
+    print(", ".join(parts) + ".")
+    return 1 if errors > 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

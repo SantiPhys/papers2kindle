@@ -3,6 +3,13 @@
 *.docx
 *.bak
 .renamed_papers.json
+.converted_docx.json
+
+# Generated output
+azw3/
+
+# Environment / secrets
+.env
 
 # Windows junk
 desktop.ini
