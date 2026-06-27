@@ -63,7 +63,7 @@ Options:
 python convert_to_azw3.py [directory]
 ```
 
-Recursively finds all `.docx` files, converts them to AZW3 using Calibre's `ebook-convert`, and mirrors the folder structure in the output. The collection name (parent folder) is embedded as a metadata tag for Kindle Collections support.
+Recursively finds all `.docx` files, converts them to AZW3 using Calibre's `ebook-convert`, and mirrors the folder structure in the output. The collection name (parent folder) is embedded as a metadata tag.
 
 Metadata (title, author) is extracted automatically from the filename convention (`Title_-_Author_et_al..docx`), falling back to DOCX core properties if needed.
 
@@ -72,7 +72,7 @@ Options:
 - `--output` / `-o <dir>` — output directory (default: `azw3/` next to input)
 - `--force` / `-f` — re-convert even if already converted
 - `--send-usb <mount>` — copy AZW3 files to a USB-connected Kindle
-- `--send-email` — send files via email (requires SMTP config, see below)
+- `--send-email` — send files via email (see below; converts to EPUB for sending since Amazon no longer accepts AZW3 via email)
 - `--no-tags` — skip embedding collection tags in metadata
 
 ### Sending to Kindle via email
@@ -90,6 +90,8 @@ Then use `--send-email`:
 python convert_to_azw3.py papers/ --send-email
 ```
 
+The script temporarily converts each DOCX to EPUB (since Amazon's Send-to-Kindle service only accepts EPUB, not AZW3), sends it, and cleans up the temp file. The AZW3 files are kept locally for USB transfer.
+
 **Security**: `.env` is in `.gitignore` so credentials are never committed.
 
 ## Organization
@@ -97,10 +99,24 @@ python convert_to_azw3.py papers/ --send-email
 Papers are organized by collection under `papers/`:
 ```
 papers/
-  pdf/collection1/paper.pdf    ← you organize manually
-  pdf/collection2/paper.pdf
-  ... (docx alongside pdf after conversion)
+  collection1/paper.pdf        ← you organize manually
+  collection1/paper.docx       ← auto-generated (alongside pdf)
+  collection2/paper.pdf
+  collection2/paper.docx
 azw3/
   collection1/paper.azw3       ← auto-generated (mirrored structure)
   collection2/paper.azw3
 ```
+
+## Kindle Collections
+
+Collection tags are embedded in each AZW3 file's metadata. However, **programmatic creation of Kindle collections requires a jailbroken device** — Amazon locks the `collections.json` file on stock firmware.
+
+| Approach | Jailbreak needed | Status |
+|----------|-----------------|--------|
+| Manual collections on-device | No | Works now (do it on the Kindle) |
+| Tags in AZW3 metadata | No | Already implemented |
+| Subfolder grouping via USB | No | Already implemented (`--send-usb`) |
+| Auto-collections via LibrarianSync | **Yes** | Future (after jailbreak) |
+
+If you jailbreak your Kindle in the future, install [LibrarianSync](https://github.com/barsanuphe/librariansync) and the Calibre Kindle Collections plugin to auto-generate collections from tags.

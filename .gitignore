@@ -4,6 +4,7 @@
 *.bak
 .renamed_papers.json
 .converted_docx.json
+.emailed.json
 
 # Generated output
 azw3/

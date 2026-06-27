@@ -36,6 +36,7 @@ import argparse
 import shutil
 
 TRACKING_FILE = pathlib.Path(__file__).parent / ".converted_docx.json"
+EMAIL_TRACKING_FILE = pathlib.Path(__file__).parent / ".emailed.json"
 HASH_READ_SIZE = 65536
 
 TARGET_FORMAT = "azw3"
@@ -140,7 +141,54 @@ def load_env():
                     os.environ[key] = val
 
 
-def send_email(azw3_path, collection=None):
+def _convert_to_format(docx_path, output_path, title, authors, tags):
+    """Convert a DOCX to a target format using ebook-convert."""
+    args = ["ebook-convert", str(docx_path), str(output_path)]
+    if title:
+        args.extend(["--title", title])
+    if authors:
+        args.extend(["--authors", authors])
+    if tags:
+        args.extend(["--tags", tags])
+    args.extend(["--language", "en"])
+
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            print(f"         {result.stderr.strip()}")
+        return result.returncode == 0
+    except FileNotFoundError:
+        print("\n  ERROR: ebook-convert not found. Install Calibre first.")
+        sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print(f"\n  ERROR: Conversion timed out")
+        return False
+
+
+def convert_docx_to_azw3(docx_path, output_path, title, authors, tags=None, dry_run=False):
+    args = ["ebook-convert", str(docx_path), str(output_path)]
+    if title:
+        args.extend(["--title", title])
+    if authors:
+        args.extend(["--authors", authors])
+    if tags:
+        args.extend(["--tags", tags])
+    args.extend(["--language", "en"])
+
+    if dry_run:
+        print(f"  WOULD  {' '.join(args)}")
+        return True
+
+    print(f"  CONV   {docx_path.name}", end="", flush=True)
+    if _convert_to_format(docx_path, output_path, title, authors, tags):
+        print(f" → {output_path.name}")
+        return True
+    else:
+        print(f" → ERROR")
+        return False
+
+
+def send_email(docx_path, output_dir, title, authors, tags, collection=None):
     relay = os.environ.get("SMTP_RELAY", "smtp.gmail.com")
     port = os.environ.get("SMTP_PORT", "587")
     encryption = os.environ.get("SMTP_ENCRYPTION", "TLS")
@@ -151,9 +199,18 @@ def send_email(azw3_path, collection=None):
 
     missing = [k for k, v in [("SMTP_USERNAME", username), ("SMTP_PASSWORD", "(set)" if password else ""), ("SMTP_TO", to_addr)] if not v]
     if missing:
-        print(f"  SKIP   {azw3_path.name} — email: missing {', '.join(missing)}")
+        print(f"  SKIP   {docx_path.name} — email: missing {', '.join(missing)}")
         return False
 
+    # Convert to EPUB (Amazon accepts EPUB via email, NOT AZW3)
+    epub_path = output_dir / f"{docx_path.stem}.epub"
+    print(f"  EPUB   {docx_path.name}", end="", flush=True)
+    if not _convert_to_format(docx_path, epub_path, title, authors, tags):
+        print(" → ERROR (epub conversion failed)")
+        return False
+    print(f" → {epub_path.name}")
+
+    # Send the EPUB
     subject = collection or "Document"
     args = [
         "calibre-smtp",
@@ -162,24 +219,29 @@ def send_email(azw3_path, collection=None):
         "-e", encryption,
         "-u", username,
         "-p", password,
-        "-a", str(azw3_path),
+        "-a", str(epub_path),
         "-s", subject,
         from_addr, to_addr,
         "",
     ]
 
-    print(f"  EMAIL  {azw3_path.name} → {to_addr}", end="", flush=True)
+    print(f"  EMAIL  {epub_path.name} → {to_addr}", end="", flush=True)
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=120)
-        if result.returncode == 0:
+        sent_ok = result.returncode == 0
+        if sent_ok:
             print(" ✓")
-            return True
         else:
             print(f" ✗ {result.stderr.strip()}")
-            return False
     except FileNotFoundError:
         print("\n  ERROR: calibre-smtp not found.")
-        return False
+        sent_ok = False
+
+    # Clean up temp EPUB
+    if epub_path.exists():
+        epub_path.unlink()
+
+    return sent_ok
 
 
 def copy_to_kindle(azw3_path, collection, mount_point):
@@ -209,6 +271,8 @@ def main():
                         help="Preview what would be converted without doing it")
     parser.add_argument("--force", "-f", action="store_true",
                         help="Re-convert even if already converted (bypass tracking)")
+    parser.add_argument("--force-email", action="store_true",
+                        help="Re-send via email even if already sent (bypass email tracking)")
     parser.add_argument("--tracking", default=None,
                         help=f"Path to tracking file (default: {TRACKING_FILE})")
     parser.add_argument("--send-usb", metavar="MOUNT",
@@ -242,6 +306,11 @@ def main():
 
     tracking = load_tracking(tracking_path)
     known_hashes = tracking.get("hashes", {})
+
+    email_tracking_path = pathlib.Path(args.tracking + ".emailed" if args.tracking else EMAIL_TRACKING_FILE)
+    email_tracking = load_tracking(email_tracking_path)
+    emailed_hashes = email_tracking.get("hashes", {})
+
     converted = 0
     skipped = 0
     errors = 0
@@ -256,12 +325,7 @@ def main():
             errors += 1
             continue
 
-        if not args.force and fhash in known_hashes:
-            skipped += 1
-            continue
-
         collection = determine_collection(docx_path, input_root)
-
         title, author = parse_filename_parts(docx_path.stem)
         if not title:
             title, meta_author = get_metadata_from_docx(docx_path)
@@ -270,32 +334,50 @@ def main():
 
         rel_path = docx_path.relative_to(input_root)
         out_subdir = output_root / rel_path.parent
-        out_subdir.mkdir(parents=True, exist_ok=True)
-        output_path = out_subdir / f"{docx_path.stem}.{TARGET_FORMAT}"
-
         tags = collection if collection and not args.no_tags else None
-        success = convert_docx_to_azw3(
-            docx_path, output_path,
-            title=title, authors=author,
-            tags=tags,
-            dry_run=args.dry_run,
-        )
 
-        if success:
-            if not args.dry_run:
+        # --- Conversion step ---
+        if args.force or fhash not in known_hashes:
+            out_subdir.mkdir(parents=True, exist_ok=True)
+            output_path = out_subdir / f"{docx_path.stem}.{TARGET_FORMAT}"
+            success = convert_docx_to_azw3(
+                docx_path, output_path,
+                title=title, authors=author,
+                tags=tags,
+                dry_run=args.dry_run,
+            )
+            if success and not args.dry_run:
                 known_hashes[fhash] = str(rel_path)
                 converted += 1
-                if args.send_email:
-                    if send_email(output_path, collection=collection):
-                        emailed += 1
-                if args.send_usb:
-                    copy_to_kindle(output_path, collection if not args.no_tags else None, args.send_usb)
-                    copied += 1
+            elif not success:
+                errors += 1
+                continue
         else:
-            errors += 1
+            skipped += 1
+
+        # --- USB copy step (independent) ---
+        if args.send_usb:
+            out_subdir.mkdir(parents=True, exist_ok=True)
+            output_path = out_subdir / f"{docx_path.stem}.{TARGET_FORMAT}"
+            if not args.dry_run:
+                copy_to_kindle(output_path, collection if not args.no_tags else None, args.send_usb)
+                copied += 1
+            else:
+                print(f"  WOULD  copy {docx_path.name} → {args.send_usb}")
+
+        # --- Email step (independent) ---
+        if args.send_email:
+            if fhash in emailed_hashes and not args.force_email:
+                print(f"  SKIP   {docx_path.name} — already emailed")
+            elif args.dry_run:
+                print(f"  WOULD  email {docx_path.name}")
+            elif send_email(docx_path, out_subdir, title=title, authors=author, tags=tags, collection=collection):
+                emailed_hashes[fhash] = str(rel_path)
+                emailed += 1
 
     if not args.dry_run:
         save_tracking({"hashes": known_hashes}, tracking_path)
+        save_tracking({"hashes": emailed_hashes}, email_tracking_path)
 
     parts = [f"Total: {len(docx_files)}"]
     if converted:
