@@ -1,0 +1,20 @@
+# Generated / derived files
+*.pdf
+*.docx
+*.bak
+.renamed_papers.json
+
+# Windows junk
+desktop.ini
+Thumbs.db
+
+# Office temp files
+~$*
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+env/
