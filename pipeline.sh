@@ -116,7 +116,9 @@ fi
 if [ -z "$SKIP_WORD" ]; then
     if command -v powershell.exe &>/dev/null; then
         WIN_DIR="$(wslpath -w "$DIR" 2>/dev/null || echo "$DIR")"
+        WIN_DIR="${WIN_DIR%\\}"
         PS_SCRIPT="$(wslpath -w "$SCRIPT_DIR/batch_convert.ps1" 2>/dev/null || echo "$SCRIPT_DIR/batch_convert.ps1")"
+        PS_SCRIPT="${PS_SCRIPT%\\}"
         run_step "PDF->DOCX (Word)" "powershell.exe -ExecutionPolicy Bypass -File \"$PS_SCRIPT\" -Path \"$WIN_DIR\" ${DRY_RUN:+ -WhatIf}"
     else
         echo "--- Step $((++STEP)): PDF->DOCX (Word) --- SKIPPED (no powershell.exe; run on Windows) ---"
