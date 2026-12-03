@@ -1,5 +1,8 @@
 # To Do
 
+Fix the following issues:
+- [ ] Some hyperlinks (like references) in PDFs are not preserved in DOCX conversion
+
 ## Future: jailbreak kindle + auto collections
 
 Programmatic Kindle collections require a jailbroken device.

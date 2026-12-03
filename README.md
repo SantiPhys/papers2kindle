@@ -67,6 +67,8 @@ Recursively finds all `.docx` files, converts them to AZW3 using Calibre's `eboo
 
 Metadata (title, author) is extracted automatically from the filename convention (`Title_-_Author_et_al..docx`), falling back to DOCX core properties if needed.
 
+**EPUB files** (e.g. ebooks) placed anywhere under the input directory are also picked up. They keep their own embedded title/author metadata, are converted to AZW3 for the local mirror / USB, and are emailed **as-is** with `--send-email` (Amazon accepts EPUB natively, so no conversion is needed). `*.epub` is git-ignored so books are never committed.
+
 Options:
 - `--dry-run` / `-n` — preview without converting
 - `--output` / `-o <dir>` — output directory (default: `azw3/` next to input)
@@ -77,7 +79,7 @@ Options:
 
 ### Sending to Kindle via email
 
-Copy `.env.example` to `.env` and fill in your SMTP credentials:
+Copy `.env.example` to `.env` and fill in your SMTP credentials (`.env` is parsed by the Python scripts, not sourced by bash, so values with spaces — like Gmail app passwords — need no quoting):
 
 ```bash
 cp .env.example .env

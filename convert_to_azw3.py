@@ -202,13 +202,18 @@ def send_email(docx_path, output_dir, title, authors, tags, collection=None):
         print(f"  SKIP   {docx_path.name} — email: missing {', '.join(missing)}")
         return False
 
-    # Convert to EPUB (Amazon accepts EPUB via email, NOT AZW3)
-    epub_path = output_dir / f"{docx_path.stem}.epub"
-    print(f"  EPUB   {docx_path.name}", end="", flush=True)
-    if not _convert_to_format(docx_path, epub_path, title, authors, tags):
-        print(" → ERROR (epub conversion failed)")
-        return False
-    print(f" → {epub_path.name}")
+    # Amazon accepts EPUB via email, NOT AZW3. EPUB sources are sent as-is;
+    # DOCX sources are converted to a temporary EPUB first.
+    src_is_epub = docx_path.suffix.lower() == ".epub"
+    if src_is_epub:
+        epub_path = docx_path
+    else:
+        epub_path = output_dir / f"{docx_path.stem}.epub"
+        print(f"  EPUB   {docx_path.name}", end="", flush=True)
+        if not _convert_to_format(docx_path, epub_path, title, authors, tags):
+            print(" → ERROR (epub conversion failed)")
+            return False
+        print(f" → {epub_path.name}")
 
     # Send the EPUB
     subject = collection or "Document"
@@ -237,8 +242,8 @@ def send_email(docx_path, output_dir, title, authors, tags, collection=None):
         print("\n  ERROR: calibre-smtp not found.")
         sent_ok = False
 
-    # Clean up temp EPUB
-    if epub_path.exists():
+    # Clean up temp EPUB (never delete an EPUB source file)
+    if not src_is_epub and epub_path.exists():
         epub_path.unlink()
 
     return sent_ok
@@ -297,11 +302,13 @@ def main():
 
     tracking_path = pathlib.Path(args.tracking) if args.tracking else TRACKING_FILE
 
-    docx_files = sorted(input_root.rglob("*.docx"))
+    # EPUB files (e.g. books) are handled alongside DOCX: converted to AZW3 for
+    # the local mirror / USB, and emailed as-is (no intermediate conversion).
+    docx_files = sorted(list(input_root.rglob("*.docx")) + list(input_root.rglob("*.epub")))
     docx_files = [f for f in docx_files if not f.name.startswith("~$")]
 
     if not docx_files:
-        print("No .docx files found.")
+        print("No .docx or .epub files found.")
         return 0
 
     tracking = load_tracking(tracking_path)
@@ -326,8 +333,12 @@ def main():
             continue
 
         collection = determine_collection(docx_path, input_root)
-        title, author = parse_filename_parts(docx_path.stem)
-        if not title:
+        if docx_path.suffix.lower() == ".epub":
+            # Keep the EPUB's own embedded title/author metadata.
+            title, author = None, None
+        else:
+            title, author = parse_filename_parts(docx_path.stem)
+        if not title and docx_path.suffix.lower() == ".docx":
             title, meta_author = get_metadata_from_docx(docx_path)
             if not author:
                 author = meta_author

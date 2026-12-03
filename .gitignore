@@ -26,3 +26,8 @@ __pycache__/
 *.egg-info/
 .venv/
 env/
+
+# Ebooks (may be copyrighted; never commit)
+*.epub
+*.mobi
+*.azw3
